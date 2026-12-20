@@ -3,28 +3,105 @@
 PORT=8080
 ADDRESS='0.0.0.0'
 
+urldecode() {
+	# Usage: urledcode "string"
+	local url_encoded="${1//+/ }"
+	printf '%b' "${url_encoded//%/$'\\x'}"
+}
 
 fatal() {
         echo '[fatal]' "$@" >&2
         exit 1
 }
-enable accept || fatal 'failed to load accept'
+parse-request() {
+	declare -gA REQ_INFO=()
+	declare -gA REQ_HEADERS=()
 
-echo "listening on http://$ADDRESS:$PORT"
-accept -b "$ADDRESS" -v fd -r ip "$PORT"
+	local state='status'
+	local line
+	while IFS=  read -r line; do
+		line=${line%$'\r'}
+		#echo "processing line: $line"
+		[[ -z "$line" ]] && break
 
-while read  -r  -u "$fd" line; do
-	line=${line%$'\r'}
-	echo "got data: $line"
-	# we're done processing headers
-	if [[  -z $line ]]; then
-		 break
-	fi
-done
+		case "$state" in
+			'status')
+				# parse the status lne
+				#"Get /foo.txt HTTP/1.1"
+				local method path version
+				read -r method path version <<< "$line"
+				REQ_INFO[method]=$method
+				REQ_INFO[path]=$path
+				REQ_INFO[version]=$version
+				state='header'
+				;;
+			'header')
+				# parse the header
+				if [[ -z $line ]]; then
+					# XXX this does't support body parsing
+					break
+				fi
+				local key value
+				IFS=: read -r key value <<< "$line"
+				key=${key,,}
+				value=${value# *}
+				REQ_HEADERS[$key]=$value
+				;;
+			'body')
+				fatal 'body parsing not supported'
+		esac
+	done 
+}
 
-# if we are here, we should reply to the caller 
-printf 'HTTP/1.1 200 OK\r\n' >&"$fd"
-printf 'Content-type: text/plain\r\n' >&"$fd"
-printf '\r\n' >&"$fd"
-cat file.txt >&"$fd"
-exec {fd}>&-
+process-request() {
+	local fd=$1
+	parse-request <&"$fd"
+
+        # validate the request
+        [[ ${REQ_INFO[version]} == 'HTTP/1.1' ]] || fatal 'unsupported HTTP version'
+        [[ ${REQ_INFO[method]} == 'GET' ]] || fatal 'unsupported HTTP method'
+        [[ ${REQ_INFO[path]} == /* ]] || fatal 'path must be absolut'
+        
+        echo "${REQ_INFO[method]} ${REQ_INFO[path]}"
+
+        # if we are here, we should reply to the caller
+        # "/foo%20bar.txt?query=whatever"
+        local path="${REQ_INFO[path]}"
+        
+        # "foo%20bar.txt?query=whatever"
+        path=${path:1}
+
+	#"foo%20bar.txt"
+	local query
+	IFS='?' read -r path query <<< "$path"
+
+	# "foo bar.txt"
+	path=$(urldecode "$path")
+	echo "trying to find file '$path'"
+        if [[ -f $path ]]; then 
+                printf "HTTP/1.1 200 OK\r\n" >&"$fd"
+                printf 'Content-type: text/plain\r\n' >&"$fd"
+                printf '\r\n' >&"$fd"
+                cat "$path" >&"$fd"
+        else
+                printf 'HTTP/1.1 404 not found\r\n' >&"$fd"
+                printf '\r\n' >&"$fd"
+        fi
+        exec {fd}>&-
+
+}
+
+main() {
+	enable accept || fatal 'failed to load accept'
+
+	echo "listening on http://$ADDRESS:$PORT"
+	
+	local fd ip
+	while true; do
+		accept -b "$ADDRESS" -v fd -r ip "$PORT" || fatal 'failed to read socket'
+
+		process-request "$fd"
+	done
+}
+
+main "$@"
