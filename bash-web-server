@@ -227,7 +227,7 @@ IFS='?' read -r path query <<< "$path"
         done
     else
         export -f process-request normalize-path parse-request fatal
-        export AD@RESS PORT DIR
+        export ADDRESS PORT DIR
         /usr/bin/python3 -c '
 import os, socket, subprocess
 s = socket.socket()
