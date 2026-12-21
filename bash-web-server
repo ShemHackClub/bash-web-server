@@ -2,10 +2,41 @@
 
 PORT=8080
 ADDRESS='0.0.0.0'
+DIR='.'
 
 fatal() {
 echo '[fatal]' "$@" >&2
 exit 1
+}
+
+mime-type() {
+	local f=$1
+	local bname=${f##*/}
+	local ext=${bname##*.}
+	[[ $bname == "$ext" ]] && ext=
+
+	case "$ext" in 
+		html|htm) echo 'text/html';;
+		jpeg|jpg) echo 'image/jpeg';;
+		png) echo 'image/png';;
+		txt) echo 'text/plain';;
+		css) echo 'text/css';;
+		js) echo 'text/javascript';;
+		json) echo 'application/json';;
+		*) echo 'application/octect-stream';;
+	esac
+}
+
+html-encode() {
+local s=$1
+
+s=${s//&/\&amp;}
+s=${s//</\&lt;}
+s=${s//>/\&gt;}
+s=${s//'"'/\&quot;}
+s=${s//"'"/\&apos;}
+
+echo "$s"
 }
 
 list-directory() {
@@ -14,18 +45,17 @@ local f
 
 shopt -s nullglob dotglob
 printf '<h1>Directory Listing</h1>\n'
-printf '<h2>Directory: %s</h2>\n' "$d"
+printf '<h2>Directory: %s</h2>\n' "$(html-encode "$d")"
 printf '<hr>\n<ul>\n'
 printf '<li><a href="..">..</a></li>\n'
 for f in "$d"/*; do
 f=${f##*/}
-printf '<li><a href="%s">%s</a></li>\n' "$(urlencode "$f")" "$f"
+printf '<li><a href="%s">%s</a></li>\n' "$(urlencode "$f")" "$(html-encode "$f")"
 done
 printf '</ul>\n<hr>\n'
 }
 
 urlencode() {
-# Usage: urlencode "string"
 local LC_ALL=C
 for (( i = 0; i < ${#1}; i++ )); do
 : "${1:i:1}"
@@ -42,7 +72,6 @@ printf '\n'
 }
 
 urldecode() {
-# Usage: urldecode "string"
 local url_encoded="${1//+/ }"
 printf '%b' "${url_encoded//%/\\x}"
 }
@@ -56,9 +85,9 @@ local part
 local -a out=()
 for part in "${parts[@]}"; do
 case "$part" in
-'') ;; # ignore empty directories
-'.') ;; # ignore current directory
-'..') unset 'out[-1]' 2>/dev/null;; # ignore parent directory
+'') ;;
+'.') ;;
+'..') unset 'out[-1]' 2>/dev/null;;
 *) out+=("$part");;
 esac
 done
@@ -106,7 +135,6 @@ process-request() {
 local fd=$1
 parse-request <&"$fd"
 
-# validate the request
 [[ ${REQ_INFO[version]} = 'HTTP/1.1' ]] || fatal 'unsupported HTTP version'
 [[ ${REQ_INFO[method]} = 'GET' ]] || fatal 'unsupported HTTP method'
 [[ ${REQ_INFO[path]} = /* ]] || fatal 'path must be absolute'
@@ -117,41 +145,80 @@ local path="${REQ_INFO[path]}"
 local query
 IFS='?' read -r path query <<< "$path"
 
-path=.$(normalize-path "$path")
-path=$(urldecode "$path")
-path=${path%/}
-path=${path:-.}
+	# "/foo bar.txt"
+	path=.$(normalize-path "$path")
 
-echo "trying to find file '$path'"
+	# "foo bar.txt"
+	path=$(urldecode "$path")
 
-if [[ -f $path ]]; then
-printf 'HTTP/1.1 200 OK\r\n' >&"$fd"
-printf 'Content-type: text/plain\r\n' >&"$fd"
-printf '\r\n' >&"$fd"
-cat "$path" >&"$fd"
-elif [[ -d $path ]]; then
-printf 'HTTP/1.1 200 OK\r\n' >&"$fd"
-printf 'Content-type: text/html\r\n' >&"$fd"
-printf '\r\n' >&"$fd"
-list-directory "$path" >&"$fd"
-else
-printf 'HTTP/1.1 404 not found\r\n' >&"$fd"
-printf '\r\n' >&"$fd"
-fi
+	path=${path%/}
 
-exec {fd}>&-
+	# handel empty path (root path)
+	path=${path:-.}
+
+	# try serve an index page
+	local totry=(
+		"$path"
+		"$path/index.html"
+		"$path/index.htm"
+	)
+	local try file
+	for try in "${totry[@]}"; do
+		if [[ -f $try ]]; then 
+			file=$try
+			break
+		fi
+	done
+
+	if [[ -n $file ]]; then
+		# a static file was found
+		local mime
+		mime=$(mime-type "$file")
+
+		printf 'HTTP/1.1 200 OK\r\n' >&"$fd"
+		printf 'Content-type: %s\r\n' "$mime" >&"$fd"
+		printf '\r\n' >&"$fd"
+		cat "$file" >&"$fd"
+	elif [[ -d $path ]]; then
+		# try  a directory listing
+		printf 'HTTP/1.1 200 OK\r\n' >&"$fd"
+		printf 'Content-type: text/html\r\n' >&"$fd"
+		printf '\r\n' >&"$fd"
+		list-directory "$path" >&"$fd"
+	else
+		# nothing was found
+		printf 'HTTP/1.1 404 not found\r\n' >&"$fd"
+		printf '\r\n' >&"$fd"
+	fi
 }
 
-main() {
-enable accept || fatal 'failed to load accept'
+	main() {
+		enable accept || fatal 'failed to load accept'
 
-echo "listening on http://$ADDRESS:$PORT"
+		local OPTIND OPTARG opt
+		while getopts 'b:p:d:' opt; do 
+			case "$opt" in 
+				b) ADDRESS=$OPTARG;;
+				p) PORT=$OPTARG;;
+				d) DIR=$OPTARG;;
+				*) fatal "bad option";;
+			esac
+		done
 
-local fd ip
-while true; do
-accept -b "$ADDRESS" -v fd -r ip "$PORT" || fatal 'failed to read socket'
-process-request "$fd"
-done
+		echo "listening on http://$ADDRESS:$PORT"
+
+		cd "$DIR" || fatal "failed to move to $DIR"
+
+		echo "serving out of $DIR"
+
+		local fd ip
+		while true; do
+			accept -b "$ADDRESS" -v fd -r ip "$PORT" || fatal 'failed to read socket'
+
+			process-request "$fd" &
+
+			exec {fd}>&-
+	done
 }
 
 main "$@"
