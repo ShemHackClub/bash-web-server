@@ -232,7 +232,7 @@ IFS='?' read -r path query <<< "$path"
 import os, socket, subprocess
 s = socket.socket()
 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind((os.environ.get("ADDRESS", "0.0.0.0"), int(os.environ.get("PORT", "8080")))
+s.bind((os.environ.get("ADDRESS", "0.0.0.0"), int(os.environ.get("PORT", "8080"))
 s.listen(128)
 while True:
     conn, _ = s.accept()
